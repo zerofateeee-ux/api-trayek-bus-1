@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dokumentasi API Trayek Bus — Swagger UI</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.14/swagger-ui.css">
+<style>
+  body { margin: 0; background: #f5f7fb; }
+  .banner { background: #10243a; color: #fff; padding: 14px 20px; font: 600 15px sans-serif; }
+  .banner small { color: #aab9ce; font-weight: 400; }
+</style>
+</head>
+<body>
+<div class="banner">
+  API Trayek Bus — Dokumentasi OpenAPI
+  <small>· Nama: Lip · NIM: GANTI-NIM-ANDA · Klik <b>Authorize</b> lalu isi token dari <code>POST /auth/login</code></small>
+</div>
+<div id="swagger-ui"></div>
+<script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.14/swagger-ui-bundle.js"></script>
+<script>
+  // Spesifikasi dibaca dari file openapi.yaml yang berada di folder yang sama.
+  window.ui = SwaggerUIBundle({
+    url: 'openapi.yaml',
+    dom_id: '#swagger-ui',
+    deepLinking: true,
+    persistAuthorization: true,
+    tryItOutEnabled: true
+  });
+</script>
+</body>
+</html>

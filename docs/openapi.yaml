@@ -1,0 +1,760 @@
+openapi: 3.0.3
+info:
+  title: API Trayek Bus
+  version: 1.0.0
+  description: |
+    API manajemen trayek bus (UTS Pemrograman Web). Mencakup registrasi, login JWT,
+    otorisasi berbasis role (admin, operator, penumpang), CRUD trayek dan pemesanan,
+    logging, rate limiting, serta data cuaca dari API pihak ketiga (Open-Meteo).
+
+    **Matriks akses ringkas**
+
+    | Endpoint | admin | operator | penumpang |
+    |---|---|---|---|
+    | /users, /users/{id}/role | ya | 403 | 403 |
+    | /trayek (baca) | ya | ya | ya |
+    | /trayek (tulis/hapus) | ya | ya | 403 |
+    | /pemesanan (lihat semua) | ya | ya | hanya miliknya |
+    | /pemesanan (ubah status) | ya | ya | 403 |
+    | /pemesanan (hapus) | ya (semua) | 403 | hanya miliknya |
+    | /logs | ya | 403 | 403 |
+
+    Autentikasi: kirim header `Authorization: Bearer <token>` (token dari `POST /auth/login`).
+  contact:
+    name: Mahasiswa UTS
+servers:
+  - url: http://localhost/api-trayek-bus/server
+    description: XAMPP / Laragon
+  - url: http://localhost:8080/api-trayek-bus/server
+    description: Docker Compose
+tags:
+  - name: Auth
+  - name: Users
+  - name: Trayek
+  - name: Pemesanan
+  - name: Logs
+  - name: Pihak Ketiga
+
+paths:
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Daftar akun baru (role otomatis penumpang)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+            example:
+              nama: Siti Aminah
+              username: siti01
+              email: siti@example.com
+              password: rahasia123
+      responses:
+        '201':
+          description: Registrasi berhasil (tanpa password)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RegisterResponse' }
+              example:
+                status: sukses
+                pesan: Registrasi berhasil
+                data: { id: 4, nama: Siti Aminah, username: siti01, email: siti@example.com, role: penumpang }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Login dan menerima token JWT (berlaku maksimal 1 jam)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+            example: { username: budi, password: budi123 }
+      responses:
+        '200':
+          description: Login berhasil
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoginResponse' }
+              example:
+                status: sukses
+                pesan: Login berhasil
+                token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOjMsInVzZXJuYW1lIjoiYnVkaSIsInJvbGUiOiJwZW51bXBhbmciLCJpYXQiOjE3ODAwMDAwMDAsImV4cCI6MTc4MDAwMzYwMH0.contoh-signature
+                tipe: Bearer
+                berlaku_detik: 3600
+                user: { id: 3, username: budi, role: penumpang }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Profil pengguna dari token
+      security: [ { bearerAuth: [] } ]
+      responses:
+        '200':
+          description: Profil pengguna
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: sukses }
+                  data: { $ref: '#/components/schemas/UserProfil' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /users:
+    get:
+      tags: [Users]
+      summary: Daftar seluruh pengguna (admin)
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Q'
+        - name: sort
+          in: query
+          description: Kolom urutan. Awali dengan - untuk menurun. Pilihan id, username, nama, created_at.
+          schema: { type: string, default: -id, example: username }
+      responses:
+        '200':
+          description: Daftar pengguna
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DaftarUsers' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+
+  /users/{id}/role:
+    patch:
+      tags: [Users]
+      summary: Ubah role pengguna (admin)
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { type: string, enum: [admin, operator, penumpang], example: operator }
+      responses:
+        '200':
+          description: Role berhasil diubah
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Sukses' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+
+  /trayek:
+    get:
+      tags: [Trayek]
+      summary: Daftar trayek (semua role yang sudah login)
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Q'
+        - name: sort
+          in: query
+          description: Pilihan id, kode_trayek, nama_trayek, asal, tujuan, tarif, created_at (awali - untuk menurun).
+          schema: { type: string, default: -id, example: -tarif }
+      responses:
+        '200':
+          description: Daftar trayek
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DaftarTrayek' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+    post:
+      tags: [Trayek]
+      summary: Tambah trayek (admin, operator)
+      security: [ { bearerAuth: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TrayekInput' }
+            example:
+              kode_trayek: TR005
+              nama_trayek: Bus Eksekutif Plus
+              asal: Semarang
+              tujuan: Jakarta
+              tarif: 180000
+              lat_tujuan: -6.2088
+              lng_tujuan: 106.8456
+      responses:
+        '201':
+          description: Trayek ditambahkan
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: sukses }
+                  pesan: { type: string, example: Trayek berhasil ditambahkan }
+                  id: { type: integer, example: 5 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+
+  /trayek/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    get:
+      tags: [Trayek]
+      summary: Detail satu trayek
+      security: [ { bearerAuth: [] } ]
+      responses:
+        '200':
+          description: Detail trayek
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: sukses }
+                  data: { $ref: '#/components/schemas/Trayek' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Trayek]
+      summary: Ubah trayek (admin, operator)
+      security: [ { bearerAuth: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TrayekInput' }
+      responses:
+        '200':
+          description: Trayek diubah
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Sukses' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+    delete:
+      tags: [Trayek]
+      summary: Hapus trayek (admin, operator). Ditolak jika masih ada pemesanan.
+      security: [ { bearerAuth: [] } ]
+      responses:
+        '200':
+          description: Trayek dihapus
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Sukses' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Trayek masih memiliki pemesanan
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { status: error, pesan: Trayek tidak dapat dihapus karena masih memiliki pemesanan }
+
+  /trayek/{id}/cuaca:
+    get:
+      tags: [Pihak Ketiga]
+      summary: Prakiraan cuaca 3 hari ke kota tujuan trayek (dari Open-Meteo)
+      description: |
+        Server memanggil Open-Meteo dengan timeout 5 detik, mengolah hasilnya, lalu mengirimkannya.
+        Data disimpan sebagai cache 30 menit. Jika layanan gagal dan ada cache lama,
+        cache tersebut dikirim dengan `dari_cache: true` dan `peringatan`. Jika tidak ada cache, respons 503.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Data cuaca (live, cache, atau cache lama saat gangguan)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Cuaca' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422':
+          description: Koordinat tujuan belum diisi untuk trayek ini
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
+  /pemesanan:
+    get:
+      tags: [Pemesanan]
+      summary: Daftar pemesanan (penumpang hanya melihat miliknya)
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Q'
+        - name: sort
+          in: query
+          description: Pilihan id, jumlah_tiket, total_bayar, status, created_at.
+          schema: { type: string, default: -id }
+      responses:
+        '200':
+          description: Daftar pemesanan
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DaftarPemesanan' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+    post:
+      tags: [Pemesanan]
+      summary: Buat pemesanan baru (total dihitung server)
+      security: [ { bearerAuth: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PemesananInput' }
+            example: { trayek_id: 2, jumlah_tiket: 3 }
+      responses:
+        '201':
+          description: Pemesanan dibuat
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: sukses }
+                  pesan: { type: string, example: Pemesanan berhasil dibuat }
+                  id: { type: integer, example: 4 }
+                  total_bayar: { type: number, example: 255000 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+
+  /pemesanan/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    get:
+      tags: [Pemesanan]
+      summary: Detail pemesanan (pemilik, admin, atau operator)
+      security: [ { bearerAuth: [] } ]
+      responses:
+        '200':
+          description: Detail pemesanan
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: sukses }
+                  data: { $ref: '#/components/schemas/Pemesanan' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Pemesanan]
+      summary: "Ubah pemesanan (penumpang: jumlah dan trayek miliknya; admin atau operator juga bisa mengubah status)"
+      security: [ { bearerAuth: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PemesananInput' }
+            example: { trayek_id: 1, jumlah_tiket: 2, status: dibayar }
+      responses:
+        '200':
+          description: Pemesanan diubah
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: sukses }
+                  pesan: { type: string, example: Pemesanan berhasil diubah }
+                  total_bayar: { type: number, example: 100000 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+    delete:
+      tags: [Pemesanan]
+      summary: Hapus pemesanan (admin semua; penumpang miliknya; operator tidak boleh)
+      security: [ { bearerAuth: [] } ]
+      responses:
+        '200':
+          description: Pemesanan dihapus
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Sukses' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /logs:
+    get:
+      tags: [Logs]
+      summary: Riwayat request API (admin)
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - name: status
+          in: query
+          description: Filter kode status HTTP (100–599)
+          schema: { type: integer, example: 401 }
+        - name: username
+          in: query
+          description: Filter nama pengguna
+          schema: { type: string, example: budi }
+      responses:
+        '200':
+          description: Daftar log
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DaftarLog' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+
+  /:
+    get:
+      tags: [Auth]
+      summary: Cek API aktif
+      security: []
+      responses:
+        '200':
+          description: API aktif
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Sukses' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Token HS256 dari POST /auth/login. Berlaku maksimal 1 jam.
+
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      description: ID bilangan bulat positif
+      schema: { type: integer, minimum: 1, example: 2 }
+    Page:
+      name: page
+      in: query
+      description: Nomor halaman (mulai 1)
+      schema: { type: integer, minimum: 1, default: 1 }
+    Limit:
+      name: limit
+      in: query
+      description: Jumlah data per halaman (1–100)
+      schema: { type: integer, minimum: 1, maximum: 100, default: 10 }
+    Q:
+      name: q
+      in: query
+      description: Kata pencarian (maks. 50 karakter)
+      schema: { type: string, example: solo }
+
+  schemas:
+    RegisterRequest:
+      type: object
+      required: [nama, username, email, password]
+      properties:
+        nama: { type: string, maxLength: 100, example: Siti Aminah }
+        username: { type: string, minLength: 4, maxLength: 30, pattern: '^[A-Za-z0-9]+$', example: siti01 }
+        email: { type: string, format: email, example: siti@example.com }
+        password: { type: string, minLength: 8, maxLength: 72, example: rahasia123 }
+    RegisterResponse:
+      type: object
+      properties:
+        status: { type: string, example: sukses }
+        pesan: { type: string, example: Registrasi berhasil }
+        data: { $ref: '#/components/schemas/UserProfil' }
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username: { type: string, example: budi }
+        password: { type: string, example: budi123 }
+    LoginResponse:
+      type: object
+      properties:
+        status: { type: string, example: sukses }
+        pesan: { type: string, example: Login berhasil }
+        token: { type: string, description: "JWT berisi sub, username, role, iat, exp" }
+        tipe: { type: string, example: Bearer }
+        berlaku_detik: { type: integer, example: 3600 }
+        user:
+          type: object
+          properties:
+            id: { type: integer, example: 3 }
+            username: { type: string, example: budi }
+            role: { type: string, enum: [admin, operator, penumpang] }
+    UserProfil:
+      type: object
+      properties:
+        id: { type: integer, example: 3 }
+        nama: { type: string, example: Budi Santoso }
+        username: { type: string, example: budi }
+        email: { type: string, example: budi@example.com }
+        role: { type: string, enum: [admin, operator, penumpang] }
+        token_habis_pada: { type: string, example: '2026-12-30 12:30:00' }
+    User:
+      type: object
+      properties:
+        id: { type: integer, example: 3 }
+        nama: { type: string, example: Budi Santoso }
+        username: { type: string, example: budi }
+        email: { type: string, example: budi@example.com }
+        role: { type: string, enum: [admin, operator, penumpang] }
+        created_at: { type: string, example: '2026-12-01 09:00:00' }
+    DaftarUsers:
+      type: object
+      properties:
+        status: { type: string, example: sukses }
+        data: { type: array, items: { $ref: '#/components/schemas/User' } }
+        meta: { $ref: '#/components/schemas/Meta' }
+    Trayek:
+      type: object
+      properties:
+        id: { type: integer, example: 2 }
+        kode_trayek: { type: string, example: TR002 }
+        nama_trayek: { type: string, example: Bus Eksekutif }
+        asal: { type: string, example: Semarang }
+        tujuan: { type: string, example: Yogyakarta }
+        tarif: { type: number, example: 85000 }
+        lat_tujuan: { type: number, nullable: true, example: -7.7956 }
+        lng_tujuan: { type: number, nullable: true, example: 110.3695 }
+        created_at: { type: string, example: '2026-12-01 09:00:00' }
+    TrayekInput:
+      type: object
+      required: [kode_trayek, nama_trayek, asal, tujuan, tarif]
+      properties:
+        kode_trayek: { type: string, minLength: 3, maxLength: 20, pattern: '^[A-Za-z0-9-]+$', example: TR005 }
+        nama_trayek: { type: string, maxLength: 100, example: Bus Eksekutif Plus }
+        asal: { type: string, maxLength: 100, example: Semarang }
+        tujuan: { type: string, maxLength: 100, example: Jakarta }
+        tarif: { type: number, minimum: 0, example: 180000 }
+        lat_tujuan: { type: number, minimum: -90, maximum: 90, nullable: true, description: Wajib jika lng_tujuan diisi }
+        lng_tujuan: { type: number, minimum: -180, maximum: 180, nullable: true, description: Wajib jika lat_tujuan diisi }
+    DaftarTrayek:
+      type: object
+      properties:
+        status: { type: string, example: sukses }
+        data: { type: array, items: { $ref: '#/components/schemas/Trayek' } }
+        meta: { $ref: '#/components/schemas/Meta' }
+    Pemesanan:
+      type: object
+      properties:
+        id: { type: integer, example: 1 }
+        user_id: { type: integer, example: 3 }
+        username: { type: string, example: budi }
+        trayek_id: { type: integer, example: 2 }
+        kode_trayek: { type: string, example: TR002 }
+        asal: { type: string, example: Semarang }
+        tujuan: { type: string, example: Yogyakarta }
+        jumlah_tiket: { type: integer, example: 2 }
+        total_bayar: { type: number, example: 170000 }
+        status: { type: string, enum: [menunggu, dibayar, dibatalkan], example: dibayar }
+        created_at: { type: string, example: '2026-12-01 10:00:00' }
+    PemesananInput:
+      type: object
+      required: [trayek_id, jumlah_tiket]
+      properties:
+        trayek_id: { type: integer, minimum: 1, example: 2 }
+        jumlah_tiket: { type: integer, minimum: 1, maximum: 10, example: 3 }
+        status: { type: string, enum: [menunggu, dibayar, dibatalkan], description: Hanya admin dan operator }
+    DaftarPemesanan:
+      type: object
+      properties:
+        status: { type: string, example: sukses }
+        data: { type: array, items: { $ref: '#/components/schemas/Pemesanan' } }
+        meta: { $ref: '#/components/schemas/Meta' }
+    Cuaca:
+      type: object
+      properties:
+        status:
+          type: string
+          example: sukses
+        pesan:
+          type: string
+          example: Data cuaca berhasil diambil
+        data:
+          $ref: '#/components/schemas/CuacaData'
+    CuacaData:
+      type: object
+      properties:
+        trayek:
+          type: string
+          example: TR002
+        tujuan:
+          type: string
+          example: Yogyakarta
+        koordinat:
+          $ref: '#/components/schemas/Koordinat'
+        ringkasan:
+          type: array
+          items:
+            $ref: '#/components/schemas/CuacaHari'
+        sumber:
+          type: string
+          example: Open-Meteo.com (lisensi CC BY 4.0)
+        sumber_url:
+          type: string
+          example: https://open-meteo.com/
+        diambil_pada:
+          type: string
+          example: '2026-12-30T11:36:22+00:00'
+        dari_cache:
+          type: boolean
+          example: false
+        peringatan:
+          type: string
+          description: "Hanya muncul saat layanan gangguan dan data cache yang dikirim"
+    Koordinat:
+      type: object
+      properties:
+        lat:
+          type: number
+          example: -7.7956
+        lng:
+          type: number
+          example: 110.3695
+    CuacaHari:
+      type: object
+      properties:
+        tanggal:
+          type: string
+          example: '2026-12-30'
+        suhu_min_c:
+          type: number
+          example: 23.0
+        suhu_maks_c:
+          type: number
+          example: 31.2
+        peluang_hujan_persen:
+          type: integer
+          example: 70
+        keterangan:
+          type: string
+          example: "Kemungkinan hujan tinggi, bawa payung"
+    DaftarLog:
+      type: object
+      properties:
+        status: { type: string, example: sukses }
+        data:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: integer, example: 120 }
+              waktu: { type: string, example: '2026-12-30 11:40:02' }
+              method: { type: string, example: POST }
+              path: { type: string, example: /auth/login }
+              status: { type: integer, example: 401 }
+              ip: { type: string, example: 127.0.0.1 }
+              username: { type: string, nullable: true, example: budi }
+              pesan: { type: string, example: Username atau password salah }
+              durasi_ms: { type: integer, example: 12 }
+        meta: { $ref: '#/components/schemas/Meta' }
+    Meta:
+      type: object
+      properties:
+        page: { type: integer, example: 1 }
+        limit: { type: integer, example: 10 }
+        total: { type: integer, example: 4 }
+        total_halaman: { type: integer, example: 1 }
+    Sukses:
+      type: object
+      properties:
+        status: { type: string, example: sukses }
+        pesan: { type: string, example: Operasi berhasil }
+    Error:
+      type: object
+      properties:
+        status: { type: string, example: error }
+        pesan: { type: string, example: Pesan kesalahan }
+
+  responses:
+    BadRequest:
+      description: Permintaan tidak valid (ID salah atau body bukan JSON)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { status: error, pesan: ID tidak valid }
+    Unauthorized:
+      description: Token tidak ada, tidak valid, kedaluwarsa, atau login gagal
+      headers:
+        WWW-Authenticate:
+          schema: { type: string, example: Bearer }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { status: error, pesan: 'Token tidak ada, tidak valid, atau sudah kedaluwarsa' }
+    Forbidden:
+      description: Role tidak memiliki izin untuk aksi ini
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { status: error, pesan: 'Akses ditolak: role Anda tidak memiliki izin untuk aksi ini' }
+    NotFound:
+      description: Data tidak ditemukan
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { status: error, pesan: Trayek tidak ditemukan }
+    Conflict:
+      description: Data bertabrakan (username, email, atau kode trayek sudah ada)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { status: error, pesan: Kode trayek sudah digunakan }
+    UnprocessableEntity:
+      description: Validasi input gagal
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { status: error, pesan: 'Tarif tidak valid (angka, minimal 0)' }
+    TooManyRequests:
+      description: Terlalu banyak percobaan (rate limit). Lihat header Retry-After.
+      headers:
+        Retry-After:
+          schema: { type: integer, example: 60 }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { status: error, pesan: Terlalu banyak percobaan login. Coba lagi 1 menit lagi }
+    ServiceUnavailable:
+      description: Layanan pihak ketiga tidak tersedia dan tidak ada data cadangan
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { status: error, pesan: Layanan cuaca sedang tidak tersedia. Coba lagi nanti. }
